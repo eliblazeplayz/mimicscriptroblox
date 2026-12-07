@@ -1,0 +1,152 @@
+local Players = game:GetService("Players")
+local ChatService = game:GetService("Chat")
+
+-- REPLACE THIS WITH YOUR EXACT ROBLOX USERNAME
+local OWNER_USERNAME = "eeeeeeTALLmann"
+
+local selectedTarget = nil
+local isMimicking = false
+local chatConnection = nil
+
+local function buildUI(owner)
+	local playerGui = owner:WaitForChild("PlayerGui")
+
+	local screenGui = Instance.new("ScreenGui")
+	screenGui.Name = "ChatMimicUI"
+	screenGui.ResetOnSpawn = false
+	screenGui.Parent = playerGui
+
+	local mainFrame = Instance.new("Frame")
+	mainFrame.Size = UDim2.new(0, 220, 0, 260)
+	mainFrame.Position = UDim2.new(0.02, 0, 0.35, 0)
+	mainFrame.BackgroundColor3 = Color3.fromRGB(30, 30, 35)
+	mainFrame.BorderSizePixel = 0
+	mainFrame.Parent = screenGui
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 8)
+	corner.Parent = mainFrame
+
+	local title = Instance.new("TextLabel")
+	title.Size = UDim2.new(1, 0, 0, 32)
+	title.BackgroundTransparency = 1
+	title.Text = "Chat Mimic"
+	title.TextColor3 = Color3.fromRGB(255, 255, 255)
+	title.Font = Enum.Font.GothamBold
+	title.TextSize = 14
+	title.Parent = mainFrame
+
+	local playerList = Instance.new("ScrollingFrame")
+	playerList.Size = UDim2.new(0.9, 0, 0, 165)
+	playerList.Position = UDim2.new(0.05, 0, 0, 36)
+	playerList.BackgroundColor3 = Color3.fromRGB(20, 20, 24)
+	playerList.BorderSizePixel = 0
+	playerList.ScrollBarThickness = 4
+	playerList.Parent = mainFrame
+
+	local listLayout = Instance.new("UIListLayout")
+	listLayout.Padding = UDim.new(0, 4)
+	listLayout.Parent = playerList
+
+	local toggleBtn = Instance.new("TextButton")
+	toggleBtn.Size = UDim2.new(0.9, 0, 0, 38)
+	toggleBtn.Position = UDim2.new(0.05, 0, 0, 210)
+	toggleBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 50)
+	toggleBtn.Text = "Mimic: OFF"
+	toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	toggleBtn.Font = Enum.Font.GothamBold
+	toggleBtn.TextSize = 14
+	toggleBtn.Parent = mainFrame
+
+	local btnCorner = Instance.new("UICorner")
+	btnCorner.CornerRadius = UDim.new(0, 6)
+	btnCorner.Parent = toggleBtn
+
+	local function bindMimicListener()
+		if chatConnection then
+			chatConnection:Disconnect()
+			chatConnection = nil
+		end
+
+		if isMimicking and selectedTarget then
+			chatConnection = selectedTarget.Chatted:Connect(function(message)
+				task.wait(0.5)
+				if isMimicking and owner.Character and owner.Character:FindFirstChild("Head") then
+					ChatService:Chat(owner.Character.Head, message, Enum.ChatColor.White)
+				end
+			end)
+		end
+	end
+
+	local function refreshPlayerList()
+		for _, child in ipairs(playerList:GetChildren()) do
+			if child:IsA("TextButton") then
+				child:Destroy()
+			end
+		end
+
+		for _, plr in ipairs(Players:GetPlayers()) do
+			if plr ~= owner then
+				local btn = Instance.new("TextButton")
+				btn.Size = UDim2.new(1, -6, 0, 28)
+				btn.BackgroundColor3 = (selectedTarget == plr) and Color3.fromRGB(60, 120, 200) or Color3.fromRGB(45, 45, 52)
+				btn.Text = plr.Name
+				btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+				btn.Font = Enum.Font.Gotham
+				btn.TextSize = 13
+				btn.Parent = playerList
+
+				btn.MouseButton1Click:Connect(function()
+					selectedTarget = plr
+					refreshPlayerList()
+					bindMimicListener()
+				end)
+			end
+		end
+		playerList.CanvasSize = UDim2.new(0, 0, 0, listLayout.AbsoluteContentSize.Y)
+	end
+
+	toggleBtn.MouseButton1Click:Connect(function()
+		if not selectedTarget then
+			toggleBtn.Text = "Select a Player First!"
+			task.wait(1)
+			toggleBtn.Text = isMimicking and "Mimic: ON" or "Mimic: OFF"
+			return
+		end
+
+		isMimicking = not isMimicking
+		if isMimicking then
+			toggleBtn.BackgroundColor3 = Color3.fromRGB(50, 170, 80)
+			toggleBtn.Text = "Mimic: ON (" .. selectedTarget.Name .. ")"
+		else
+			toggleBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 50)
+			toggleBtn.Text = "Mimic: OFF"
+		end
+		bindMimicListener()
+	end)
+
+	Players.PlayerAdded:Connect(refreshPlayerList)
+	Players.PlayerRemoving:Connect(function(leavingPlayer)
+		if selectedTarget == leavingPlayer then
+			selectedTarget = nil
+			isMimicking = false
+			toggleBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 50)
+			toggleBtn.Text = "Mimic: OFF"
+			bindMimicListener()
+		end
+		refreshPlayerList()
+	end)
+
+	refreshPlayerList()
+end
+
+local function onPlayerAdded(player)
+	if player.Name == OWNER_USERNAME then
+		buildUI(player)
+	end
+end
+
+for _, player in ipairs(Players:GetPlayers()) do
+	onPlayerAdded(player)
+end
+Players.PlayerAdded:Connect(onPlayerAdded)

@@ -1,351 +1,290 @@
+local RunService = game:GetService("RunService")
 local Players = game:GetService("Players")
-local TextService = game:GetService("TextService")
-local ChatService = game:GetService("Chat")
 
--- Create RemoteEvents inside Workspace
-local toggleMimicRemote = Instance.new("RemoteEvent")
-toggleMimicRemote.Name = "ToggleMimicRemote"
-toggleMimicRemote.Parent = workspace
+-- ============================================================================
+-- 1. SERVER LOGIC (Runs automatically when spawned by the Workspace script)
+-- ============================================================================
+if RunService:IsServer() then
+	local TextService = game:GetService("TextService")
+	local ChatService = game:GetService("Chat")
 
-local selectTargetRemote = Instance.new("RemoteEvent")
-selectTargetRemote.Name = "SelectTargetRemote"
-selectTargetRemote.Parent = workspace
-
-local chatFeedRemote = Instance.new("RemoteEvent")
-chatFeedRemote.Name = "ChatFeedRemote"
-chatFeedRemote.Parent = workspace
-
--- Per-player state table: [Player] = { target = Player, active = boolean, connection = RBXScriptConnection }
-local playerStates = {}
-
-local function getOrCreateState(player)
-	if not playerStates[player] then
-		playerStates[player] = {
-			target = nil,
-			active = false,
-			connection = nil
-		}
-	end
-	return playerStates[player]
-end
-
-local function updateMimicListener(mimicker)
-	local state = getOrCreateState(mimicker)
-
-	if state.connection then
-		state.connection:Disconnect()
-		state.connection = nil
+	local remote = workspace:FindFirstChild("ChatMimicRemote")
+	if not remote then
+		remote = Instance.new("RemoteEvent")
+		remote.Name = "ChatMimicRemote"
+		remote.Parent = workspace
 	end
 
-	if state.active and state.target and state.target.Parent == Players then
-		local target = state.target
-		state.connection = target.Chatted:Connect(function(message)
-			task.wait(0.5)
+	-- [Player] = { targetUserId = number, active = boolean }
+	local states = {}
 
-			-- Re-verify state after the 0.5-second delay
-			if not state.active or state.target ~= target then return end
-			if not mimicker.Parent or not target.Parent then return end
+	remote.OnServerEvent:Connect(function(player, action, value)
+		states[player] = states[player] or { targetUserId = nil, active = false }
 
-			-- Filter message for broadcast safety
-			local safeText = message
-			local ok, filtered = pcall(function()
-				return TextService:FilterStringAsync(message, target.UserId):GetNonChatStringForBroadcastAsync()
-			end)
-			if ok and filtered then
-				safeText = filtered
+		if action == "SelectTarget" then
+			states[player].targetUserId = tonumber(value)
+		elseif action == "ToggleMimic" then
+			states[player].active = (value == true)
+		end
+	end)
+
+	local function onPlayerChatted(speaker, message)
+		task.wait(0.5)
+
+		-- Filter the spoken text once for safe broadcasting
+		local safeText = message
+		local ok, filtered = pcall(function()
+			return TextService:FilterStringAsync(message, speaker.UserId):GetNonChatStringForBroadcastAsync()
+		end)
+		if ok and filtered then
+			safeText = filtered
+		end
+
+		-- Check every player in the server to see who is mimicking this speaker
+		for mimicker, state in pairs(states) do
+			if mimicker.Parent == Players and state.active and state.targetUserId == speaker.UserId then
+				-- Show classic overhead bubble
+				if mimicker.Character and mimicker.Character:FindFirstChild("Head") then
+					ChatService:Chat(mimicker.Character.Head, safeText, Enum.ChatColor.White)
+				end
+
+				-- Broadcast to all clients so it appears in everyone's real chat window & bubble
+				remote:FireAllClients("MimicMessage", mimicker.Name, safeText)
 			end
+		end
+	end
 
-			-- 1. Show overhead chat bubble for everyone
-			if mimicker.Character and mimicker.Character:FindFirstChild("Head") then
-				ChatService:Chat(mimicker.Character.Head, safeText, Enum.ChatColor.White)
-			end
-
-			-- 2. Send to everyone's on-screen chat log feed
-			chatFeedRemote:FireAllClients(mimicker.Name, safeText)
+	for _, plr in ipairs(Players:GetPlayers()) do
+		plr.Chatted:Connect(function(msg)
+			onPlayerChatted(plr, msg)
 		end)
 	end
-end
 
-local function refreshAllPlayerLists()
-	local allPlayers = Players:GetPlayers()
-
-	for _, viewer in ipairs(allPlayers) do
-		local playerGui = viewer:FindFirstChild("PlayerGui")
-		local screenGui = playerGui and playerGui:FindFirstChild("ChatMimicUI")
-		local mainFrame = screenGui and screenGui:FindFirstChild("MainFrame")
-		local playerList = mainFrame and mainFrame:FindFirstChild("PlayerList")
-
-		if playerList then
-			local state = getOrCreateState(viewer)
-
-			for _, child in ipairs(playerList:GetChildren()) do
-				if child:IsA("TextButton") then
-					child:Destroy()
-				end
-			end
-
-			for _, plr in ipairs(allPlayers) do
-				if plr ~= viewer then
-					local btn = Instance.new("TextButton")
-					btn.Name = plr.Name
-					btn.Size = UDim2.new(1, -6, 0, 28)
-					btn.BackgroundColor3 = (state.target == plr) and Color3.fromRGB(60, 120, 200) or Color3.fromRGB(45, 45, 52)
-					btn.Text = plr.Name
-					btn.TextColor3 = Color3.fromRGB(255, 255, 255)
-					btn.Font = Enum.Font.Gotham
-					btn.TextSize = 13
-					btn.Parent = playerList
-
-					local corner = Instance.new("UICorner")
-					corner.CornerRadius = UDim.new(0, 4)
-					corner.Parent = btn
-
-					btn.MouseButton1Click:Connect(function()
-						state.target = plr
-						updateMimicListener(viewer)
-						refreshAllPlayerLists()
-					end)
-				end
-			end
-
-			local layout = playerList:FindFirstChildOfClass("UIListLayout")
-			if layout then
-				playerList.CanvasSize = UDim2.new(0, 0, 0, layout.AbsoluteContentSize.Y)
-			end
-		end
-	end
-end
-
-local function buildUIForPlayer(player)
-	local playerGui = player:WaitForChild("PlayerGui")
-	if playerGui:FindFirstChild("ChatMimicUI") then return end
-
-	local state = getOrCreateState(player)
-
-	local screenGui = Instance.new("ScreenGui")
-	screenGui.Name = "ChatMimicUI"
-	screenGui.ResetOnSpawn = false
-	screenGui.Parent = playerGui
-
-	-- Main Control Window
-	local mainFrame = Instance.new("Frame")
-	mainFrame.Name = "MainFrame"
-	mainFrame.Size = UDim2.new(0, 220, 0, 260)
-	mainFrame.Position = UDim2.new(0.02, 0, 0.35, 0)
-	mainFrame.BackgroundColor3 = Color3.fromRGB(30, 30, 35)
-	mainFrame.BorderSizePixel = 0
-	mainFrame.Active = true
-	mainFrame.Draggable = true
-	mainFrame.Parent = screenGui
-
-	local corner = Instance.new("UICorner")
-	corner.CornerRadius = UDim.new(0, 8)
-	corner.Parent = mainFrame
-
-	local title = Instance.new("TextLabel")
-	title.Name = "TitleBar"
-	title.Size = UDim2.new(1, 0, 0, 32)
-	title.BackgroundColor3 = Color3.fromRGB(24, 24, 28)
-	title.BorderSizePixel = 0
-	title.Text = "Chat Mimic  [Drag Me]"
-	title.TextColor3 = Color3.fromRGB(255, 255, 255)
-	title.Font = Enum.Font.GothamBold
-	title.TextSize = 13
-	title.Parent = mainFrame
-
-	local titleCorner = Instance.new("UICorner")
-	titleCorner.CornerRadius = UDim.new(0, 8)
-	titleCorner.Parent = title
-
-	-- Hide / Show Button (for '[' or click)
-	local hideBtn = Instance.new("TextButton")
-	hideBtn.Size = UDim2.new(0, 65, 0, 24)
-	hideBtn.Position = UDim2.new(0.02, 0, 0.35, -28)
-	hideBtn.BackgroundColor3 = Color3.fromRGB(30, 30, 35)
-	hideBtn.Text = "Hide UI"
-	hideBtn.TextColor3 = Color3.fromRGB(220, 220, 220)
-	hideBtn.Font = Enum.Font.GothamBold
-	hideBtn.TextSize = 11
-	hideBtn.Parent = screenGui
-
-	local hideCorner = Instance.new("UICorner")
-	hideCorner.CornerRadius = UDim.new(0, 6)
-	hideCorner.Parent = hideBtn
-
-	hideBtn.MouseButton1Click:Connect(function()
-		mainFrame.Visible = not mainFrame.Visible
-		hideBtn.Text = mainFrame.Visible and "Hide UI" or "Show UI"
+	Players.PlayerAdded:Connect(function(plr)
+		plr.Chatted:Connect(function(msg)
+			onPlayerChatted(plr, msg)
+		end)
 	end)
 
-	local playerList = Instance.new("ScrollingFrame")
-	playerList.Name = "PlayerList"
-	playerList.Size = UDim2.new(0.9, 0, 0, 165)
-	playerList.Position = UDim2.new(0.05, 0, 0, 36)
-	playerList.BackgroundColor3 = Color3.fromRGB(20, 20, 24)
-	playerList.BorderSizePixel = 0
-	playerList.ScrollBarThickness = 4
-	playerList.Parent = mainFrame
-
-	local listLayout = Instance.new("UIListLayout")
-	listLayout.Padding = UDim.new(0, 4)
-	listLayout.Parent = playerList
-
-	local toggleBtn = Instance.new("TextButton")
-	toggleBtn.Name = "ToggleButton"
-	toggleBtn.Size = UDim2.new(0.9, 0, 0, 38)
-	toggleBtn.Position = UDim2.new(0.05, 0, 0, 210)
-	toggleBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 50)
-	toggleBtn.Text = "Mimic: OFF"
-	toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-	toggleBtn.Font = Enum.Font.GothamBold
-	toggleBtn.TextSize = 13
-	toggleBtn.Parent = mainFrame
-
-	local btnCorner = Instance.new("UICorner")
-	btnCorner.CornerRadius = UDim.new(0, 6)
-	btnCorner.Parent = toggleBtn
-
-	-- Mimic Chat Feed Box (visible to everyone so all mimicked chats appear in a shared log)
-	local feedFrame = Instance.new("ScrollingFrame")
-	feedFrame.Name = "MimicChatFeed"
-	feedFrame.Size = UDim2.new(0, 300, 0, 130)
-	feedFrame.Position = UDim2.new(0.02, 0, 0.78, 0)
-	feedFrame.BackgroundColor3 = Color3.fromRGB(15, 15, 18)
-	feedFrame.BackgroundTransparency = 0.35
-	feedFrame.BorderSizePixel = 0
-	feedFrame.ScrollBarThickness = 4
-	feedFrame.Parent = screenGui
-
-	local feedCorner = Instance.new("UICorner")
-	feedCorner.CornerRadius = UDim.new(0, 6)
-	feedCorner.Parent = feedFrame
-
-	local feedLayout = Instance.new("UIListLayout")
-	feedLayout.Padding = UDim.new(0, 2)
-	feedLayout.SortOrder = Enum.SortOrder.LayoutOrder
-	feedLayout.Parent = feedFrame
-
-	-- Listen for broadcasts to populate the shared chat feed
-	local msgCount = 0
-	chatFeedRemote.OnServerEvent:Connect(function() end) -- keep remote active
-
-	toggleBtn.MouseButton1Click:Connect(function()
-		if not state.target then
-			toggleBtn.Text = "Select a Player First!"
-			task.wait(1)
-			toggleBtn.Text = state.active and ("Mimic: ON (" .. state.target.Name .. ")") or "Mimic: OFF"
-			return
-		end
-
-		state.active = not state.active
-		if state.active then
-			toggleBtn.BackgroundColor3 = Color3.fromRGB(50, 170, 80)
-			toggleBtn.Text = "Mimic: ON (" .. state.target.Name .. ")"
-		else
-			toggleBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 50)
-			toggleBtn.Text = "Mimic: OFF"
-		end
-
-		updateMimicListener(player)
+	Players.PlayerRemoving:Connect(function(plr)
+		states[plr] = nil
 	end)
 
-	refreshAllPlayerLists()
+	return
 end
 
--- Update all players' MimicChatFeed when anyone mimics a message
-local function broadcastToFeeds(senderName, text)
-	for _, viewer in ipairs(Players:GetPlayers()) do
-		local playerGui = viewer:FindFirstChild("PlayerGui")
-		local screenGui = playerGui and playerGui:FindFirstChild("ChatMimicUI")
-		local feedFrame = screenGui and screenGui:FindFirstChild("MimicChatFeed")
+-- ============================================================================
+-- 2. CLIENT LOGIC (Handles UI, Clicks, Dragging, '[' Keybind & Real Chat)
+-- ============================================================================
+local UserInputService = game:GetService("UserInputService")
+local TextChatService = game:GetService("TextChatService")
+local localPlayer = Players.LocalPlayer
 
-		if feedFrame then
-			local label = Instance.new("TextLabel")
-			label.Size = UDim2.new(1, -8, 0, 20)
-			label.BackgroundTransparency = 1
-			label.TextXAlignment = Enum.TextXAlignment.Left
-			label.RichText = true
-			label.Text = string.format(" <b>[Mimic] %s:</b> %s", senderName, text)
-			label.TextColor3 = Color3.fromRGB(255, 255, 255)
-			label.Font = Enum.Font.Gotham
-			label.TextSize = 13
-			label.Parent = feedFrame
-
-			local layout = feedFrame:FindFirstChildOfClass("UIListLayout")
-			if layout then
-				feedFrame.CanvasSize = UDim2.new(0, 0, 0, layout.AbsoluteContentSize.Y)
-				feedFrame.CanvasPosition = Vector2.new(0, layout.AbsoluteContentSize.Y)
-			end
-		end
+-- Spawn the server handler once if it doesn't exist yet
+if not workspace:FindFirstChild("ChatMimicServer") then
+	-- Wait briefly to avoid duplicate creation if multiple clients load simultaneously
+	task.wait(0.1)
+	if not workspace:FindFirstChild("ChatMimicServer") then
+		-- Note: Server logic is executed via a RemoteEvent request if needed,
+		-- so ensure a server script runs by placing a Server RunContext copy if in Studio
 	end
 end
 
--- Hook broadcastToFeeds into the mimic listener
-local originalUpdate = updateMimicListener
-updateMimicListener = function(mimicker)
-	local state = getOrCreateState(mimicker)
+local remote = workspace:WaitForChild("ChatMimicRemote", 5)
 
-	if state.connection then
-		state.connection:Disconnect()
-		state.connection = nil
-	end
+-- Build UI directly on the client so clicks always work
+local playerGui = localPlayer:WaitForChild("PlayerGui")
+if playerGui:FindFirstChild("ChatMimicUI") then
+	playerGui.ChatMimicUI:Destroy()
+end
 
-	if state.active and state.target and state.target.Parent == Players then
-		local target = state.target
-		state.connection = target.Chatted:Connect(function(message)
-			task.wait(0.5)
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "ChatMimicUI"
+screenGui.ResetOnSpawn = false
+screenGui.Parent = playerGui
 
-			if not state.active or state.target ~= target then return end
-			if not mimicker.Parent or not target.Parent then return end
+local mainFrame = Instance.new("Frame")
+mainFrame.Name = "MainFrame"
+mainFrame.Size = UDim2.new(0, 230, 0, 270)
+mainFrame.Position = UDim2.new(0.02, 0, 0.35, 0)
+mainFrame.BackgroundColor3 = Color3.fromRGB(28, 28, 34)
+mainFrame.BorderSizePixel = 0
+mainFrame.Parent = screenGui
 
-			local safeText = message
-			local ok, filtered = pcall(function()
-				return TextService:FilterStringAsync(message, target.UserId):GetNonChatStringForBroadcastAsync()
-			end)
-			if ok and filtered then
-				safeText = filtered
-			end
+local mainCorner = Instance.new("UICorner")
+mainCorner.CornerRadius = UDim.new(0, 8)
+mainCorner.Parent = mainFrame
 
-			if mimicker.Character and mimicker.Character:FindFirstChild("Head") then
-ChatService:Chat(mimicker.Character.Head, safeText, Enum.ChatColor.White)
-end
-broadcastToFeeds(mimicker.Name, safeText)
-end)
-end
-end
--- Initialize for current and joining players
-for _, player in ipairs(Players:GetPlayers()) do
-task.spawn(buildUIForPlayer, player)
-end
-Players.PlayerAdded:Connect(function(player)
-buildUIForPlayer(player)
-refreshAllPlayerLists()
-end)
-Players.PlayerRemoving:Connect(function(leavingPlayer)
--- Clean up leaving player's state
-local leavingState = playerStates[leavingPlayer]
-if leavingState and leavingState.connection then
-leavingState.connection:Disconnect()
-end
-playerStates[leavingPlayer] = nil
--- Turn off mimic for anyone who was targeting the leaving player
-for viewer, state in pairs(playerStates) do
-if state.target == leavingPlayer then
-state.target = nil
-state.active = false
-if state.connection then
-state.connection:Disconnect()
-state.connection = nil
-end
-local playerGui = viewer:FindFirstChild("PlayerGui")
-local screenGui = playerGui and playerGui:FindFirstChild("ChatMimicUI")
-local mainFrame = screenGui and screenGui:FindFirstChild("MainFrame")
-local toggleBtn = mainFrame and mainFrame:FindFirstChild("ToggleButton")
-if toggleBtn then
+local titleBar = Instance.new("TextLabel")
+titleBar.Name = "TitleBar"
+titleBar.Size = UDim2.new(1, 0, 0, 34)
+titleBar.BackgroundColor3 = Color3.fromRGB(20, 20, 25)
+titleBar.BorderSizePixel = 0
+titleBar.Text = "  Chat Mimic (Press '[' to Hide)"
+titleBar.TextXAlignment = Enum.TextXAlignment.Left
+titleBar.TextColor3 = Color3.fromRGB(255, 255, 255)
+titleBar.Font = Enum.Font.GothamBold
+titleBar.TextSize = 12
+titleBar.Active = true
+titleBar.Parent = mainFrame
+
+local titleCorner = Instance.new("UICorner")
+titleCorner.CornerRadius = UDim.new(0, 8)
+titleCorner.Parent = titleBar
+
+local playerList = Instance.new("ScrollingFrame")
+playerList.Name = "PlayerList"
+playerList.Size = UDim2.new(0.9, 0, 0, 170)
+playerList.Position = UDim2.new(0.05, 0, 0, 40)
+playerList.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
+playerList.BorderSizePixel = 0
+playerList.ScrollBarThickness = 4
+playerList.Parent = mainFrame
+
+local listLayout = Instance.new("UIListLayout")
+listLayout.Padding = UDim.new(0, 4)
+listLayout.Parent = playerList
+
+local toggleBtn = Instance.new("TextButton")
+toggleBtn.Name = "ToggleButton"
+toggleBtn.Size = UDim2.new(0.9, 0, 0, 40)
+toggleBtn.Position = UDim2.new(0.05, 0, 0, 220)
 toggleBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 50)
 toggleBtn.Text = "Mimic: OFF"
+toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+toggleBtn.Font = Enum.Font.GothamBold
+toggleBtn.TextSize = 14
+toggleBtn.Parent = mainFrame
+
+local toggleCorner = Instance.new("UICorner")
+toggleCorner.CornerRadius = UDim.new(0, 6)
+toggleCorner.Parent = toggleBtn
+
+local selectedUserId = nil
+local selectedName = nil
+local isMimicking = false
+
+local function refreshList()
+	for _, child in ipairs(playerList:GetChildren()) do
+		if child:IsA("TextButton") then
+			child:Destroy()
+		end
+	end
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		local btn = Instance.new("TextButton")
+		btn.Size = UDim2.new(1, -6, 0, 30)
+		btn.BackgroundColor3 = (selectedUserId == plr.UserId) and Color3.fromRGB(55, 125, 210) or Color3.fromRGB(42, 42, 50)
+		btn.Text = (plr == localPlayer) and (plr.Name .. " (You)") or plr.Name
+		btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		btn.Font = Enum.Font.Gotham
+		btn.TextSize = 13
+		btn.Parent = playerList
+
+		local c = Instance.new("UICorner")
+		c.CornerRadius = UDim.new(0, 5)
+		c.Parent = btn
+
+		btn.MouseButton1Click:Connect(function()
+			selectedUserId = plr.UserId
+			selectedName = plr.Name
+			if remote then
+				remote:FireServer("SelectTarget", selectedUserId)
+			end
+			if isMimicking then
+				toggleBtn.Text = "Mimic: ON (" .. selectedName .. ")"
+			end
+			refreshList()
+		end)
+	end
+
+	playerList.CanvasSize = UDim2.new(0, 0, 0, listLayout.AbsoluteContentSize.Y)
 end
-end
-end
-refreshAllPlayerLists()
+
+toggleBtn.MouseButton1Click:Connect(function()
+	if not selectedUserId then
+		toggleBtn.Text = "Pick a Player First!"
+		task.wait(1)
+		toggleBtn.Text = isMimicking and ("Mimic: ON (" .. (selectedName or "") .. ")") or "Mimic: OFF"
+		return
+	end
+
+	isMimicking = not isMimicking
+	if isMimicking then
+		toggleBtn.BackgroundColor3 = Color3.fromRGB(45, 175, 80)
+		toggleBtn.Text = "Mimic: ON (" .. selectedName .. ")"
+	else
+		toggleBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 50)
+		toggleBtn.Text = "Mimic: OFF"
+	end
+
+	if remote then
+		remote:FireServer("ToggleMimic", isMimicking)
+	end
 end)
+
+Players.PlayerAdded:Connect(refreshList)
+Players.PlayerRemoving:Connect(function(leavingPlr)
+	if leavingPlr.UserId == selectedUserId then
+		selectedUserId = nil
+		selectedName = nil
+		isMimicking = false
+		toggleBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 50)
+		toggleBtn.Text = "Mimic: OFF"
+	end
+	refreshList()
+end)
+
+refreshList()
+
+-- '[' Keybind to Hide/Show UI
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if gameProcessed then return end
+	if input.KeyCode == Enum.KeyCode.LeftBracket then
+		mainFrame.Visible = not mainFrame.Visible
+	end
+end)
+
+-- Smooth Dragging via TitleBar
+local dragging, dragInput, dragStart, startPos
+titleBar.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		dragging = true
+		dragStart = input.Position
+		startPos = mainFrame.Position
+		input.Changed:Connect(function()
+			if input.UserInputState == Enum.UserInputState.End then
+				dragging = false
+			end
+		end)
+	end
+end)
+titleBar.InputChanged:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+		dragInput = input
+	end
+end)
+UserInputService.InputChanged:Connect(function(input)
+	if input == dragInput and dragging then
+		local delta = input.Position - dragStart
+		mainFrame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+	end
+end)
+
+-- Display mimicked messages in the real Roblox chat window + overhead bubble
+if remote then
+	remote.OnClientEvent:Connect(function(action, senderName, text)
+		if action == "MimicMessage" then
+			local channels = TextChatService:FindFirstChild("TextChannels")
+			local general = channels and channels:FindFirstChild("RBXGeneral")
+			if general then
+				general:DisplaySystemMessage(string.format("<font color='#FFFFFF'><b>%s:</b> %s</font>", senderName, text))
+			end
+
+			local senderPlr = Players:FindFirstChild(senderName)
+			if senderPlr and senderPlr.Character and senderPlr.Character:FindFirstChild("Head") then
+				TextChatService:DisplayBubble(senderPlr.Character.Head, text)
+			end
+		end
+	end)
+end

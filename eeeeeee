@@ -1,8 +1,43 @@
 local Players = game:GetService("Players")
-local ChatService = game:GetService("Chat")
+local TextService = game:GetService("TextService")
+local RunService = game:GetService("RunService")
 
 -- REPLACE THIS WITH YOUR EXACT ROBLOX USERNAME
 local OWNER_USERNAME = "eeeeeeTALLmann"
+
+-- Handle client-side chat display if running as a Client RunContext clone inside Workspace
+if RunService:IsClient() then
+	local TextChatService = game:GetService("TextChatService")
+	local remote = workspace:WaitForChild("ChatMimicRemote")
+
+	remote.OnClientEvent:Connect(function(senderName, text)
+		local channels = TextChatService:FindFirstChild("TextChannels")
+		local general = channels and channels:FindFirstChild("RBXGeneral")
+		if general then
+			general:DisplaySystemMessage(string.format("<font color='#FFFFFF'><b>%s:</b> %s</font>", senderName, text))
+		end
+
+		local senderPlayer = Players:FindFirstChild(senderName)
+		if senderPlayer and senderPlayer.Character then
+			local head = senderPlayer.Character:FindFirstChild("Head")
+			if head then
+				TextChatService:DisplayBubble(head, text)
+			end
+		end
+	end)
+	return
+end
+
+-- Server-side setup (remains completely inside Workspace)
+local remote = Instance.new("RemoteEvent")
+remote.Name = "ChatMimicRemote"
+remote.Parent = workspace
+
+-- Clone this script inside Workspace with Client RunContext so everyone sees the chat
+local clientClone = script:Clone()
+clientClone.Name = "ChatMimicClient"
+clientClone.RunContext = Enum.RunContext.Client
+clientClone.Parent = workspace
 
 local selectedTarget = nil
 local isMimicking = false
@@ -71,9 +106,17 @@ local function buildUI(owner)
 		if isMimicking and selectedTarget then
 			chatConnection = selectedTarget.Chatted:Connect(function(message)
 				task.wait(0.5)
-				if isMimicking and owner.Character and owner.Character:FindFirstChild("Head") then
-					ChatService:Chat(owner.Character.Head, message, Enum.ChatColor.White)
+				if not isMimicking or not selectedTarget then return end
+
+				local safeText = message
+				local ok, filtered = pcall(function()
+					return TextService:FilterStringAsync(message, selectedTarget.UserId):GetNonChatStringForBroadcastAsync()
+				end)
+				if ok and filtered then
+					safeText = filtered
 				end
+
+				remote:FireAllClients(owner.Name, safeText)
 			end)
 		end
 	end
@@ -110,7 +153,7 @@ local function buildUI(owner)
 		if not selectedTarget then
 			toggleBtn.Text = "Select a Player First!"
 			task.wait(1)
-			toggleBtn.Text = isMimicking and "Mimic: ON" or "Mimic: OFF"
+			toggleBtn.Text = isMimicking and ("Mimic: ON (" .. selectedTarget.Name .. ")") or "Mimic: OFF"
 			return
 		end
 

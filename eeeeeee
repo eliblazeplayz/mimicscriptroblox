@@ -5,11 +5,14 @@ local RunService = game:GetService("RunService")
 -- REPLACE THIS WITH YOUR EXACT ROBLOX USERNAME
 local OWNER_USERNAME = "eeeeeeTALLmann"
 
--- Handle client-side chat display if running as a Client RunContext clone inside Workspace
+-- Handle client-side chat display, dragging, and keybind inside Workspace
 if RunService:IsClient() then
 	local TextChatService = game:GetService("TextChatService")
+	local UserInputService = game:GetService("UserInputService")
+	local localPlayer = Players.LocalPlayer
 	local remote = workspace:WaitForChild("ChatMimicRemote")
 
+	-- Receive mimicked messages and show in chat + bubble
 	remote.OnClientEvent:Connect(function(senderName, text)
 		local channels = TextChatService:FindFirstChild("TextChannels")
 		local general = channels and channels:FindFirstChild("RBXGeneral")
@@ -25,6 +28,61 @@ if RunService:IsClient() then
 			end
 		end
 	end)
+
+	-- Client-side Dragging & '[' Keybind for the owner's UI
+	task.spawn(function()
+		local playerGui = localPlayer:WaitForChild("PlayerGui")
+		local screenGui = playerGui:WaitForChild("ChatMimicUI", 15)
+		if not screenGui then return end
+
+		local mainFrame = screenGui:WaitForChild("MainFrame")
+		local titleBar = mainFrame:WaitForChild("TitleBar")
+
+		-- Toggle UI visibility with '['
+		UserInputService.InputBegan:Connect(function(input, gameProcessed)
+			if gameProcessed then return end
+			if input.KeyCode == Enum.KeyCode.LeftBracket then
+				mainFrame.Visible = not mainFrame.Visible
+			end
+		end)
+
+		-- Smooth dragging via TitleBar
+		local dragging = false
+		local dragInput, dragStart, startPos
+
+		titleBar.InputBegan:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				dragging = true
+				dragStart = input.Position
+				startPos = mainFrame.Position
+
+				input.Changed:Connect(function()
+					if input.UserInputState == Enum.UserInputState.End then
+						dragging = false
+					end
+				end)
+			end
+		end)
+
+		titleBar.InputChanged:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+				dragInput = input
+			end
+		end)
+
+		UserInputService.InputChanged:Connect(function(input)
+			if input == dragInput and dragging then
+				local delta = input.Position - dragStart
+				mainFrame.Position = UDim2.new(
+					startPos.X.Scale,
+					startPos.X.Offset + delta.X,
+					startPos.Y.Scale,
+					startPos.Y.Offset + delta.Y
+				)
+			end
+		end)
+	end)
+
 	return
 end
 
@@ -33,7 +91,6 @@ local remote = Instance.new("RemoteEvent")
 remote.Name = "ChatMimicRemote"
 remote.Parent = workspace
 
--- Clone this script inside Workspace with Client RunContext so everyone sees the chat
 local clientClone = script:Clone()
 clientClone.Name = "ChatMimicClient"
 clientClone.RunContext = Enum.RunContext.Client
@@ -52,6 +109,7 @@ local function buildUI(owner)
 	screenGui.Parent = playerGui
 
 	local mainFrame = Instance.new("Frame")
+	mainFrame.Name = "MainFrame"
 	mainFrame.Size = UDim2.new(0, 220, 0, 260)
 	mainFrame.Position = UDim2.new(0.02, 0, 0.35, 0)
 	mainFrame.BackgroundColor3 = Color3.fromRGB(30, 30, 35)
@@ -63,13 +121,20 @@ local function buildUI(owner)
 	corner.Parent = mainFrame
 
 	local title = Instance.new("TextLabel")
+	title.Name = "TitleBar"
 	title.Size = UDim2.new(1, 0, 0, 32)
-	title.BackgroundTransparency = 1
-	title.Text = "Chat Mimic"
+	title.BackgroundColor3 = Color3.fromRGB(24, 24, 28)
+	title.BorderSizePixel = 0
+	title.Text = "Chat Mimic  [Toggle: []"
 	title.TextColor3 = Color3.fromRGB(255, 255, 255)
 	title.Font = Enum.Font.GothamBold
-	title.TextSize = 14
+	title.TextSize = 13
+	title.Active = true
 	title.Parent = mainFrame
+
+	local titleCorner = Instance.new("UICorner")
+	titleCorner.CornerRadius = UDim.new(0, 8)
+	titleCorner.Parent = title
 
 	local playerList = Instance.new("ScrollingFrame")
 	playerList.Size = UDim2.new(0.9, 0, 0, 165)
